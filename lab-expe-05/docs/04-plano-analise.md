@@ -122,6 +122,10 @@ Para cada um dos 12 pares (um par = heap × benchmark, comparando G1 × ZGC):
 
 **Os dois testes rodam sempre**, nos 12 pares. Isso custa quase nada em código e tira do caminho a crítica de "vocês escolheram o teste que deu o resultado que queriam": a regra de desempate está escrita aqui, antes dos dados, e favorece o teste de pressuposto mais fraco.
 
+**"Concordam" quer dizer:** mesma decisão a α = 0,05 sobre o **p bruto**, antes do Holm. É sobre o bruto porque a correção de Holm só existe depois que a família inteira rodou, e o desempate é decidido um par de cada vez. Quando o desempate dispara, o `p` do par, o `p_corrigido`, o efeito e o veredito passam todos a vir do Mann-Whitney — não só o rótulo. A coluna `desempate_aplicado` registra onde isso aconteceu.
+
+**Pareamento: considerado e descartado.** Cada bloco roda G1 e ZGC na mesma máquina, em sequência, com a mesma semente — o que sugeriria um teste pareado, que teria mais poder. Não é o que se faz aqui, por dois motivos. Primeiro, o contrato fixa o par como comparação entre grupos e a unidade experimental como uma invocação de JVM independente; o bloco embaralha a ordem justamente para que as condições **não** fiquem presas uma à outra. Segundo, uma invocação pode falhar (OOM) sem que a sua parceira falhe, e o pareamento obrigaria a jogar fora a parceira saudável — o que violaria a regra de exclusão da §10. O preço é perder algum poder, e isso está contabilizado na simulação da §9.2, que também é não pareada.
+
 **Por que Welch e não o t clássico.** O t clássico supõe variâncias iguais nos dois grupos. Aqui há motivo teórico para elas serem diferentes: o ZGC faz trabalho de coleta **concorrente**, disputando CPU com a aplicação, o que tende a gerar mais variação de run para run do que as pausas mais previsíveis do G1. E o preço de usar Welch quando as variâncias *são* iguais é desprezível — ele perde uma fração de grau de liberdade. Ou seja: o Welch nunca custa caro e às vezes salva. Não existe cenário em que o t clássico seja a escolha melhor aqui.
 
 ---
@@ -136,7 +140,8 @@ Significância diz "a diferença existe"; efeito diz "a diferença importa". Os 
 | Mann-Whitney | **delta de Cliff** | **razão ZGC/G1** das medianas |
 
 - O **g de Hedges** é o d de Cohen com a correção para amostra pequena; com n = 30 por grupo a correção é pequena, mas é gratuita.
-- O **delta de Cliff** é a probabilidade de um run do ZGC ser maior que um do G1, menos a inversa. Vai de −1 a +1 e não supõe distribuição nenhuma — casa com o Mann-Whitney.
+- O **delta de Cliff** é a probabilidade de um run do ZGC ser maior que um do G1, menos a inversa. Vai de −1 a +1 e não supõe distribuição nenhuma — casa com o Mann-Whitney, cuja estatística U é exatamente essa contagem de pares.
+- Cuidado de linguagem: o **Mann-Whitney não testa medianas**. A hipótese dele é de dominância estocástica (a chance de um run de um grupo superar um do outro). A razão das medianas aparece ao lado dele como *efeito prático*, porque é um número legível por quem opera — mas o relatório não deve dizer que o teste "comparou as medianas".
 - A **razão** é o número que vai para o relatório e para o cálculo de impacto (S03-C2): "o ZGC levou 1,08× o tempo do G1" é uma frase que um operador entende.
 
 **IC 95 % por bootstrap**, porque a razão de duas médias não tem fórmula fechada confortável:
@@ -160,7 +165,9 @@ O IC da razão é reportado junto do p corrigido em `results/tabelas/testes.csv`
 
 **A família é de 12.** Os 8 pares de tempo e os 4 de p99 entram no **mesmo** Holm. Separar em duas famílias de 8 e 4 seria mais permissivo e teria de ser justificado; não é o que se faz aqui.
 
-**Se o k mudar.** A contagem depende de a S01-B2 confirmar 4 benchmarks, 2 com latência, e 2 níveis de heap. Se mudar, o k muda junto, e a mudança é registrada neste arquivo por PR **antes** da análise final. Um par descartado por `n < 10` (§5) também reduz o k, e isso é declarado na tabela de saída.
+**O k foi reconferido depois da S01-B2.** A seleção (`env/benchmarks.json`, `docs/05-benchmarks.md`) propõe `cassandra` e `spring` como cargas de latência, `biojava` e `pmd` como cargas de lote, e dois níveis de heap (2× e 4× do mínimo medido no alvo). Isso dá 4 benchmarks × 2 heaps = **8 pares de tempo**, e 2 benchmarks de latência × 2 heaps = **4 pares de p99**: **k = 12**, a mesma contagem do contrato. Nada precisa mudar aqui.
+
+Ressalva registrada: a seleção ainda está marcada como `candidate_only_no_target_runtime_validation` — os mínimos de heap não foram medidos no alvo e os quatro workloads não foram validados em JDK 25/ARM64. Se algum candidato cair, o k cai junto, e a mudança é registrada neste arquivo por PR **antes** da análise final. Um par descartado por `n < 10` (§5) também reduz o k, e isso é declarado na coluna `k_familia` da tabela de saída.
 
 O RQ2 **fica de fora** do Holm: é um modelo único, com uma hipótese própria, testado a α = 0,05.
 
@@ -178,7 +185,7 @@ log(exec_ms) ~ gc * heap_mult + gc * benchmark + bloco
 
 - **O coeficiente de interesse é `gc:heap_mult`.** Num modelo em log, ele é um *contraste de razões*: quanto a razão ZGC/G1 no heap maior difere da razão no heap menor. H₀ é esse coeficiente ser zero.
 - `benchmark` entra como fator, e `gc:benchmark` responde se a vantagem depende da carga.
-- `bloco` (a coluna `rep`) entra como efeito para absorver deriva ao longo da coleta (máquina esquentando, carga residual). É a razão de a coleta ser em blocos embaralhados.
+- `bloco` (a coluna `rep`) entra como **inclinação linear**, não como fator. A deriva que se quer absorver é monótona — a máquina esquenta ao longo da coleta —, e um termo linear gasta 1 grau de liberdade onde o fator gastaria N − 1 (29 com N = 30). Se o resíduo contra `rep` mostrar curvatura, o fallback é tratar `rep` como fator, e isso fica registrado como desvio do plano.
 - Reportado: coeficiente, IC 95 %, p, e R² do modelo. Os resíduos vão para Q-Q e resíduo × ajustado; se o modelo não servir, o fallback pré-registrado é **ANOVA fatorial** com os mesmos termos sobre a mesma variável.
 
 Saída: `results/tabelas/interacao.csv`.
@@ -219,7 +226,7 @@ As duas colunas de α são os **limites** do Holm: ele nunca é mais rigoroso qu
 | **5 %** | 85,6 % / 52,1 % | 96,0 % / **77,8 %** | 99,0 % / 91,5 % | 99,8 % / 97,4 % |
 | **8 %** | 47,2 % / 14,5 % | 64,7 % / **27,4 %** | 76,6 % / 42,0 % | 86,1 % / 55,1 % |
 
-*(cada célula: poder a α = 0,05 / poder a α/12. Mann-Whitney fica 2 a 4 pontos abaixo do Welch em todas as linhas — o preço de não supor distribuição.)*
+*(cada célula: poder a α = 0,05 / poder a α/12. O Mann-Whitney fica de **0 a 6 pontos percentuais** abaixo do Welch, conforme a linha: nada onde o poder já satura (CV 2 %) e o máximo perto de CV 5 % — 6,05 pontos em N = 20 a α/12, e 2,81 pontos é o maior desvio a α = 0,05. É o preço de não supor distribuição, e ele é maior justamente na faixa em que a decisão de N é apertada.)*
 
 **N mínimo para 80 % de poder no pior caso (α/12), efeito 1,05:**
 
@@ -239,14 +246,19 @@ Com efeito zero (razão = 1,00), N = 30: Welch rejeita em **4,83 %** dos casos e
 
 ## 10. Regra de exclusão (escrita antes dos dados)
 
-Uma invocação de JVM é excluída **se e somente se** tiver `failed = 1` no CSV, com um destes motivos em `failure_reason`:
+Uma invocação de JVM é excluída **se e somente se** tiver `failed = 1` no CSV e um `failure_reason` preenchido. Essa é a regra inteira.
 
-| Motivo | Exemplo |
-| :--- | :--- |
-| `oom` | `OutOfMemoryError` ou o contêiner morto pelo OOM killer |
-| `validacao_benchmark` | o DaCapo recusou a execução (`validation FAILED`) |
-| `erro_container` | o contêiner não subiu, morreu ou perdeu limite de recurso |
-| `interrupcao_so` | run interrompido por fora (reboot, perda de energia, sessão derrubada) |
+O `failure_reason` é **texto livre**, não um código: o coletor da S01-B3 registra o que de fato aconteceu, às vezes com mais de um motivo junto (`"contêiner terminou com código 137; possível OOM, confirmar no daemon"`). A análise **classifica** esse texto em uma de cinco categorias, para poder dizer no relatório que *tipo* de falha dominou:
+
+| Categoria | Reconhece | Exemplo do coletor |
+| :--- | :--- | :--- |
+| `oom` | `OutOfMemoryError`, código 137, menção a memória | `"OutOfMemoryError"` |
+| `validacao_benchmark` | validação, `PASSED`, aquecimentos, iterações, p99 ausente | `"p99 simple ausente para workload de latência"` |
+| `erro_container` | contêiner, docker, imagem, JDK errado, log de GC ausente | `"esperado OpenJDK 25, versão principal encontrada: 21"` |
+| `interrupcao_so` | interrupção, sinal, timeout | run derrubado por fora |
+| `outro` | nada do acima | — |
+
+Exigir um vocabulário fechado quebraria no primeiro CSV real e obrigaria o papel B a registrar menos do que sabe. Classificar preserva as duas coisas. **`outro` nunca é silêncio:** aparece contado na descritiva, e se for mais que um caso isolado, vira conversa com o grupo antes da análise final. O contrato (§3) descreve essa classificação na linha do `failure_reason`, para o coletor saber o que ajuda.
 
 **Nunca se exclui por valor extremo.** Um run lento é dado: ele é o comportamento de cauda que este experimento quer medir. Jogar fora o outlier seria apagar justamente o que distingue um coletor do outro no p99.
 
@@ -266,7 +278,24 @@ Uma invocação de JVM é excluída **se e somente se** tiver `failed = 1` no CS
 | Exploratórias | S02-C3 | `results/tabelas/exploratorias.csv` |
 | Poder planejado × observado | S02-C3 | `results/tabelas/poder.csv` |
 
-Colunas mínimas de `testes.csv`: `metrica`, `benchmark`, `heap_mult`, `n_g1`, `n_zgc`, `teste`, `estatistica`, `p`, `p_holm`, `efeito`, `efeito_valor`, `razao`, `razao_ic_baixo`, `razao_ic_alto`, `papel`, `shapiro_g1`, `shapiro_zgc`, `levene_p`, `teste_sensibilidade`, `p_sensibilidade`, `concordam`.
+Colunas de `testes.csv`, na ordem em que o pipeline as escreve:
+
+| Coluna | O que traz |
+| :--- | :--- |
+| `metrica`, `benchmark`, `heap_mult` | identificam o par |
+| `papel` | `confirmatoria` ou `exploratoria` |
+| `n_g1`, `n_zgc` | quantas invocações entraram em cada grupo |
+| `teste` | `welch`, `mann_whitney` ou `sem_poder` |
+| `estatistica`, `p` | do teste principal |
+| `efeito`, `efeito_valor` | `hedges_g` ou `cliff_delta`, conforme o teste |
+| `razao`, `razao_ic_baixo`, `razao_ic_alto` | o efeito prático e o IC 95 % por bootstrap BCa |
+| `shapiro_g1`, `shapiro_zgc`, `levene_p`, `normalidade_ok` | os pressupostos, reportados e não escondidos |
+| `teste_sensibilidade`, `p_sensibilidade`, `concordam`, `desempate_aplicado` | o outro teste e o desempate da §5 |
+| `motivo` | por que o par não rodou, ou que o desempate disparou |
+| `p_corrigido`, `correcao`, `k_familia` | `holm` nos confirmatórios, `benjamini_hochberg` nos exploratórios |
+| `significativo` | `p_corrigido` < α |
+
+A coluna do p corrigido chama-se **`p_corrigido`**, não `p_holm`: a mesma coluna serve ao Holm nos confirmatórios e ao Benjamini-Hochberg nas exploratórias, e a coluna `correcao` diz qual das duas foi aplicada. `exploratorias.csv` tem o mesmo esquema.
 
 ---
 
