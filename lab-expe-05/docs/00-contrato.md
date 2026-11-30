@@ -51,7 +51,7 @@ Vale para `data/pilot.csv`, `data/full.csv`, `data/processed/clean.csv` e `data/
 | `cpu_s` | decimal | user + sys do processo |
 | `rss_peak_mb` | decimal | pico de RSS |
 | `failed` | 0 ou 1 | 1 para OOM, falha de validação do benchmark ou erro de contêiner |
-| `failure_reason` | texto | vazio se `failed` = 0 |
+| `failure_reason` | texto livre | vazio se `failed` = 0; obrigatório se `failed` = 1. Pode trazer vários motivos separados por `; `. A análise **classifica** esse texto em `oom`, `validacao_benchmark`, `erro_container`, `interrupcao_so` ou `outro` (ver [04-plano-analise.md](04-plano-analise.md) §10): o coletor não precisa usar essas palavras, mas quanto mais o texto citar OOM, container, validação ou interrupção, melhor a classificação |
 | `seed` | inteiro | semente da ordem embaralhada do bloco (repete nas 16 linhas do mesmo bloco) |
 | `raw_file` | caminho | saída bruta em `data/raw/` |
 | `gc_log_file` | caminho | log de GC em `data/raw/` |
@@ -112,6 +112,6 @@ Revisão cruzada: **A é revisado por B, B por C, C por A.**
 | Máquina oficial de coleta | `[PREENCHER]` | S01-B1 |
 | 4 benchmarks e 2 níveis de heap | `[DECIDIR no piloto]` | S01-B2 |
 | Iterações internas | `[DECIDIR no piloto]` | S01-B3 / S01-C3 |
-| Menor efeito de interesse prático | `[PREENCHER com o grupo]` | S01-C1 |
+| Menor efeito de interesse prático | razão ZGC/G1 de **1,05** (`exec_ms`) e **1,10** (`lat_p99_ms`) — ver [04-plano-analise.md](04-plano-analise.md) §9 | S01-C1 |
 | Limiar de CV do plano B | 5 % `[AJUSTAR]` | S01-C3 |
 | Formato do documento | Relatório em Markdown (`docs/relatorio.md`) exportado para PDF, mais o dashboard e slides. Só muda se o grupo decidir antes do início da S03 | S03-B2 |
