@@ -16,12 +16,41 @@ sys.path.insert(0, str(RAIZ / "scripts"))
 
 import validate_schema as contrato  # noqa: E402
 
+import re  # noqa: E402
+
 NUMERICAS = ["exec_ms", "lat_p99_ms", "gc_pause_max_ms", "cpu_s", "rss_peak_mb"]
 INTEIRAS = ["rep", "cpus", "heap_mb", "iterations", "failed", "seed"]
 METRICAS_CONFIRMATORIAS = ["exec_ms", "lat_p99_ms"]
 METRICAS_EXPLORATORIAS = ["gc_pause_max_ms", "cpu_s", "rss_peak_mb"]
-# Motivos aceitos pela regra de exclusao (plano de analise, secao 10).
-MOTIVOS_DE_EXCLUSAO = {"oom", "validacao_benchmark", "erro_container", "interrupcao_so"}
+# Categorias de falha do plano de analise (secao 10).
+#
+# O contrato nao fixa um vocabulario para `failure_reason`, e o coletor do papel
+# B escreve prosa livre, com varios motivos juntos separados por "; " (por
+# exemplo "contêiner terminou com código 137; possível OOM, confirmar no
+# daemon"). Exigir quatro palavras exatas quebraria no primeiro CSV real e
+# jogaria fora informacao que o coletor registra de proposito. Entao a analise
+# CLASSIFICA o texto nas categorias do plano, na ordem abaixo, e o que nao se
+# encaixa vira "outro" - contado e reportado, nunca descartado em silencio.
+CATEGORIAS_DE_FALHA = ("oom", "validacao_benchmark", "erro_container", "interrupcao_so", "outro")
+REGRAS_DE_FALHA = (
+    ("oom", re.compile(r"outofmemory|\boom\b|\b137\b|mem[oó]ria", re.I)),
+    ("interrupcao_so", re.compile(r"interromp|interrup|sigterm|sigkill|sinal\b|timeout|tempo limite", re.I)),
+    ("validacao_benchmark", re.compile(r"valida|passed|aquecimento|itera[çc]|p99|benchmark|workload", re.I)),
+    ("erro_container", re.compile(
+        r"cont[eê]iner|container|docker|imagem|digest|java -version|openjdk|jdk|"
+        r"log de gc|vmhwm|user\+sys|c[oó]digo \d+", re.I)),
+)
+
+
+def categoria_de_falha(motivo: str) -> str:
+    """Classifica o texto livre de `failure_reason` numa categoria do plano."""
+    texto = (motivo or "").strip()
+    if not texto:
+        return "outro"
+    for nome, regra in REGRAS_DE_FALHA:
+        if regra.search(texto):
+            return nome
+    return "outro"
 
 
 class DadosInvalidos(RuntimeError):
@@ -52,14 +81,22 @@ def aplicar_exclusao(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     A regra esta escrita no plano antes dos dados: exclui-se se e somente se
     `failed` = 1. Nunca por valor extremo - o outlier de latencia e justamente
     o que este experimento quer medir.
+
+    A falha excluida ganha uma `categoria_falha`, para a descritiva poder dizer
+    QUE TIPO de falha dominou. Se um coletor estourar memoria so no heap menor,
+    isso e um resultado do experimento, nao um detalhe de operacao.
     """
     falhas = df[df["failed"] == 1].copy()
-    desconhecidos = set(falhas["failure_reason"].dropna()) - MOTIVOS_DE_EXCLUSAO
-    if desconhecidos:
-        raise DadosInvalidos(
-            f"motivo de falha fora do plano de analise: {sorted(desconhecidos)}. "
-            f"Aceitos: {sorted(MOTIVOS_DE_EXCLUSAO)}"
-        )
+    if not falhas.empty:
+        sem_motivo = falhas["failure_reason"].fillna("").str.strip() == ""
+        if sem_motivo.any():
+            raise DadosInvalidos(
+                f"{int(sem_motivo.sum())} run(s) com failed = 1 e failure_reason vazio; "
+                "o contrato (secao 3) exige o motivo"
+            )
+        falhas["categoria_falha"] = falhas["failure_reason"].map(categoria_de_falha)
+    else:
+        falhas["categoria_falha"] = pd.Series(dtype=str)
     return df[df["failed"] == 0].copy(), falhas
 
 

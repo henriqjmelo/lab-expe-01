@@ -153,3 +153,74 @@ def curva_de_poder(tabela_poder: pd.DataFrame, destino: Path) -> Path:
     eixo.legend(fontsize=7, ncol=2)
     eixo.grid(alpha=0.25)
     return _salvar(fig, destino, "poder.png")
+
+
+def qq_por_celula(df: pd.DataFrame, destino: Path, metrica: str = "exec_ms") -> Path | None:
+    """Q-Q do log de cada celula.
+
+    O plano (secao 3) chama o Q-Q de evidencia PRINCIPAL da normalidade, e o
+    Shapiro so de criterio objetivo de desempate - justamente porque o Shapiro
+    tem pouco poder com n = 30. Se o grafico nao existe, a evidencia principal
+    nao existe.
+    """
+    from scipy import stats as _stats
+
+    sub = df[df[metrica].notna()]
+    if sub.empty:
+        return None
+    benchmarks = sorted(sub["benchmark"].unique())
+    colunas = [(gc, heap) for heap in sorted(sub["heap_mult"].unique()) for gc in ("G1", "ZGC")]
+    fig, eixos = plt.subplots(len(benchmarks), len(colunas),
+                              figsize=(2.6 * len(colunas), 2.4 * len(benchmarks)), squeeze=False)
+
+    for i, bench in enumerate(benchmarks):
+        for j, (gc, heap) in enumerate(colunas):
+            eixo = eixos[i][j]
+            v = sub[(sub["benchmark"] == bench) & (sub["heap_mult"] == heap)
+                    & (sub["gc"] == gc)][metrica].to_numpy()
+            if v.size < 3:
+                eixo.axis("off")
+                continue
+            (osm, osr), (inclinacao, intercepto, r) = _stats.probplot(np.log(v), dist="norm")
+            eixo.plot(osm, osr, ".", color=CORES[gc], markersize=4)
+            eixo.plot(osm, inclinacao * osm + intercepto, "-", color="#2b2d42", linewidth=1)
+            eixo.set_title(f"{bench} | {gc} | h={heap:g}x", fontsize=8)
+            eixo.tick_params(labelsize=7)
+            eixo.grid(alpha=0.2)
+            if j == 0:
+                eixo.set_ylabel(f"log({metrica})", fontsize=8)
+    fig.suptitle(f"Q-Q de log({metrica}) por celula - pontos na reta = normalidade aceitavel", y=1.0)
+    fig.tight_layout()
+    return _salvar(fig, destino, f"qq_{metrica}.png")
+
+
+def diagnostico_rq2(modelo, destino: Path) -> Path:
+    """Q-Q dos residuos e residuo x ajustado do modelo de interacao.
+
+    O plano (secao 8) promete os dois: sao eles que dizem se o modelo linear
+    sobre log(tempo) serve, ou se e caso de cair no fallback de ANOVA fatorial.
+    """
+    from scipy import stats as _stats
+
+    residuos = np.asarray(modelo.resid, dtype=float)
+    ajustados = np.asarray(modelo.fittedvalues, dtype=float)
+    fig, (e1, e2) = plt.subplots(1, 2, figsize=(9.2, 4.0))
+
+    (osm, osr), (inclinacao, intercepto, _) = _stats.probplot(residuos, dist="norm")
+    e1.plot(osm, osr, ".", color="#1f77b4", markersize=4)
+    e1.plot(osm, inclinacao * osm + intercepto, "-", color="#2b2d42", linewidth=1)
+    e1.set_title("Q-Q dos residuos", fontsize=10)
+    e1.set_xlabel("quantis teoricos")
+    e1.set_ylabel("residuos")
+    e1.grid(alpha=0.25)
+
+    e2.plot(ajustados, residuos, ".", color="#1f77b4", markersize=4)
+    e2.axhline(0, color="#2b2d42", linestyle="--", linewidth=1)
+    e2.set_title("Residuo x ajustado", fontsize=10)
+    e2.set_xlabel("log(exec_ms) ajustado")
+    e2.set_ylabel("residuo")
+    e2.grid(alpha=0.25)
+
+    fig.suptitle(f"Diagnostico do modelo do RQ2 (R2 = {modelo.rsquared:.3f})", y=1.0)
+    fig.tight_layout()
+    return _salvar(fig, destino, "diagnostico_rq2.png")

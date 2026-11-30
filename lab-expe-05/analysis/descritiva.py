@@ -35,6 +35,12 @@ def tabela(df: pd.DataFrame, falhas: pd.DataFrame) -> pd.DataFrame:
     """Uma linha por celula x metrica. `falhas` entra como contagem, nunca some."""
     metricas = io_dados.METRICAS_CONFIRMATORIAS + io_dados.METRICAS_EXPLORATORIAS
     n_falhas = falhas.groupby(CHAVE).size() if not falhas.empty else pd.Series(dtype=int)
+    # Que TIPO de falha dominou cada celula: "oom:2" diz muito mais que "2".
+    if not falhas.empty and "categoria_falha" in falhas:
+        categorias = (falhas.groupby(CHAVE)["categoria_falha"]
+                      .apply(lambda s: ", ".join(f"{k}:{v}" for k, v in sorted(s.value_counts().items()))))
+    else:
+        categorias = pd.Series(dtype=str)
 
     linhas = []
     for chave, grupo in df.groupby(CHAVE, sort=True):
@@ -46,6 +52,7 @@ def tabela(df: pd.DataFrame, falhas: pd.DataFrame) -> pd.DataFrame:
                 "gc": chave[0], "heap_mult": chave[1], "benchmark": chave[2],
                 "metrica": metrica, **r,
                 "n_falhas": int(n_falhas.get(chave, 0)),
+                "falhas_categorias": categorias.get(chave, ""),
             })
     return pd.DataFrame(linhas).sort_values(["metrica", "benchmark", "heap_mult", "gc"]).reset_index(drop=True)
 

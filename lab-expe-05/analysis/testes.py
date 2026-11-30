@@ -47,7 +47,8 @@ def comparar_par(
         "razao": np.nan, "razao_ic_baixo": np.nan, "razao_ic_alto": np.nan,
         "shapiro_g1": np.nan, "shapiro_zgc": np.nan, "levene_p": np.nan,
         "teste_sensibilidade": "", "p_sensibilidade": np.nan,
-        "concordam": False, "motivo": "",
+        "concordam": False, "desempate_aplicado": False, "normalidade_ok": False,
+        "motivo": "",
     }
     if len(g1) < N_MINIMO or len(zgc) < N_MINIMO:
         linha.update({"teste": "sem_poder", "motivo": f"n < {N_MINIMO} em algum grupo"})
@@ -65,18 +66,33 @@ def comparar_par(
     welch = stats.ttest_ind(log_zgc, log_g1, equal_var=False)
     mw = stats.mannwhitneyu(zgc, g1, alternative="two-sided")
 
-    if normal:
-        principal, sens = "welch", "mann_whitney"
+    # "Concordam" = mesma decisao a ALFA sobre o p BRUTO. E sobre o bruto porque
+    # a correcao de Holm so existe depois que a familia inteira rodou, e esta
+    # funcao decide um par de cada vez.
+    concordam = (float(welch.pvalue) < ALFA) == (float(mw.pvalue) < ALFA)
+
+    # Regra de desempate do plano (secao 5): em desacordo, vale o Mann-Whitney,
+    # que e o teste de pressuposto mais fraco. Isso so muda alguma coisa quando
+    # a tela de normalidade tinha escolhido o Welch - se o principal ja era o
+    # Mann-Whitney, nao ha o que desempatar.
+    escolhido = "welch" if normal else "mann_whitney"
+    desempate = not concordam and escolhido == "welch"
+    if desempate:
+        escolhido = "mann_whitney"
+
+    if escolhido == "welch":
+        sens = "mann_whitney"
         p, estatistica = float(welch.pvalue), float(welch.statistic)
         p_sens = float(mw.pvalue)
         nome_efeito, valor_efeito = "hedges_g", est.hedges_g(log_zgc, log_g1)
         f_razao = est.razao_media_geometrica
     else:
-        principal, sens = "mann_whitney", "welch"
+        sens = "welch"
         p, estatistica = float(mw.pvalue), float(mw.statistic)
         p_sens = float(welch.pvalue)
         nome_efeito, valor_efeito = "cliff_delta", est.cliff_delta(zgc, g1)
         f_razao = est.razao_mediana
+    principal = escolhido
 
     if bootstrap:
         razao, ic_baixo, ic_alto = est.ic_bootstrap_bca(zgc, g1, f_razao)
@@ -89,8 +105,10 @@ def comparar_par(
         "razao": razao, "razao_ic_baixo": ic_baixo, "razao_ic_alto": ic_alto,
         "shapiro_g1": sh_g1, "shapiro_zgc": sh_zgc, "levene_p": levene,
         "teste_sensibilidade": sens, "p_sensibilidade": p_sens,
-        "concordam": bool((p < ALFA) == (p_sens < ALFA)),
-        "motivo": "",
+        "concordam": bool(concordam),
+        "desempate_aplicado": bool(desempate),
+        "normalidade_ok": bool(normal),
+        "motivo": "desempate: testes discordaram, vale o Mann-Whitney" if desempate else "",
     })
     return linha
 

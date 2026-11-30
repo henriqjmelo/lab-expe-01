@@ -39,7 +39,7 @@ def executar(entrada: Path, saida_tabelas: Path, saida_figuras: Path, *,
     tab_expl = testes.exploratorios(validos, bootstrap=bootstrap)
     tab_expl.to_csv(saida_tabelas / "exploratorias.csv", index=False)
 
-    tab_inter, _ = interacao.tabela(validos)
+    tab_inter, modelo_rq2 = interacao.tabela(validos)
     tab_inter.to_csv(saida_tabelas / "interacao.csv", index=False)
 
     tab_poder = poder.tabela() if com_poder else None
@@ -48,9 +48,11 @@ def executar(entrada: Path, saida_tabelas: Path, saida_figuras: Path, *,
 
     figuras = [
         graficos.distribuicao_por_celula(validos, saida_figuras, "exec_ms"),
+        graficos.qq_por_celula(validos, saida_figuras, "exec_ms"),
         graficos.efeitos_com_ic(tab_testes, saida_figuras),
         graficos.ecdf_latencia(validos, saida_figuras),
         graficos.interacao_gc_heap(validos, saida_figuras),
+        graficos.diagnostico_rq2(modelo_rq2, saida_figuras),
     ]
     if tab_poder is not None:
         figuras.append(graficos.curva_de_poder(tab_poder, saida_figuras))

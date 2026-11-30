@@ -90,8 +90,16 @@ Quando o dado real chegar, **só o `--entrada` muda**:
 ./.venv/bin/python analysis/run.py --entrada data/processed/clean.csv --n 30
 ```
 
+No Windows o caminho do venv é `.venv\Scripts\python` no lugar de `./.venv/bin/python`.
+
 Saídas nos caminhos do contrato: `results/tabelas/{descritiva,testes,exploratorias,interacao,poder}.csv`
-e `results/figures/*.png`. O que está versionado hoje vem do **sintético**, não de coleta real.
+e `results/figures/*.png`.
+
+> **O que está em `results/` hoje veio do sintético, não de coleta real.**
+> Ver [results/LEIA-ME.md](results/LEIA-ME.md). O pipeline sobrescreve tudo quando o dado real entrar.
+
+Os 4 benchmarks e os 2 níveis de heap do gerador são lidos de `env/benchmarks.json`
+(decisão da S01-B2); se o arquivo não estiver no checkout, ele usa um espelho interno.
 
 ### Validar um CSV contra o contrato (S01-A4)
 

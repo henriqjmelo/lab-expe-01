@@ -17,6 +17,7 @@ aqui nao quebra nada a jusante.
 from __future__ import annotations
 
 import argparse
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -27,35 +28,92 @@ RAIZ = Path(__file__).resolve().parents[1]
 SEMENTE_PADRAO = 42
 BLOCOS_PADRAO = 30
 
-# --- o mundo que estamos fingindo ----------------------------------------------
-# tipo "latencia": reporta lat_p99_ms. tipo "vazao": lat_p99_ms fica vazia (isso
-# e dado, nao erro - o contrato, secao 3, diz isso explicitamente).
-BENCHMARKS = {
-    "cassandra": {"exec_g1_ms": 1800.0, "p99_g1_ms": 12.0, "heap_min_mb": 512, "tipo": "latencia"},
-    "tomcat": {"exec_g1_ms": 2400.0, "p99_g1_ms": 9.0, "heap_min_mb": 256, "tipo": "latencia"},
-    "h2": {"exec_g1_ms": 3200.0, "p99_g1_ms": None, "heap_min_mb": 1024, "tipo": "vazao"},
-    "xalan": {"exec_g1_ms": 950.0, "p99_g1_ms": None, "heap_min_mb": 256, "tipo": "vazao"},
+# --- a ESTRUTURA vem do contrato ----------------------------------------------
+# A selecao dos 4 benchmarks e dos 2 niveis de heap e decisao da S01-B2, e mora
+# em env/benchmarks.json. Este script le aquele arquivo quando ele existe, para
+# que o sintetico acompanhe a escolha do papel B sem ninguem lembrar de editar
+# os dois lugares. Se o arquivo nao estiver no checkout, usa o espelho abaixo.
+ARQUIVO_SELECAO = RAIZ / "env" / "benchmarks.json"
+SELECAO_ESPELHO = {
+    "benchmarks": [
+        {"name": "cassandra", "role": "latency", "reference_min_heap_mb": 174},
+        {"name": "spring", "role": "latency", "reference_min_heap_mb": 55},
+        {"name": "biojava", "role": "batch_candidate", "reference_min_heap_mb": 93},
+        {"name": "pmd", "role": "batch_candidate", "reference_min_heap_mb": 191},
+    ],
+    "heap_multipliers": [2.0, 4.0],
+    "suite": {"iterations": 5},
+    "container": {"cpus": 4},
 }
-HEAPS = (1.5, 3.0)
 
-# Razao ZGC/G1 do tempo de execucao. Repare que ela MUDA com o heap em tres dos
-# quatro benchmarks: e isso que o modelo de interacao do RQ2 tem de enxergar.
-# O xalan e plano de proposito, para o teste nao passar por acidente.
-EFEITO_EXEC = {
-    ("cassandra", 1.5): 1.03, ("cassandra", 3.0): 1.01,
-    ("tomcat", 1.5): 1.04, ("tomcat", 3.0): 1.02,
-    ("h2", 1.5): 1.10, ("h2", 3.0): 1.06,
-    ("xalan", 1.5): 1.08, ("xalan", 3.0): 1.08,
+# --- as MAGNITUDES sao invencao nossa -----------------------------------------
+# O benchmarks.json nao traz tempo nem latencia (nada foi executado ainda), so
+# a estrutura. Estes numeros sao o mundo que a simulacao finge; nao sao
+# estimativa de nada e nao devem ser citados como se fossem.
+MAGNITUDES = {
+    "cassandra": {"exec_g1_ms": 2600.0, "p99_g1_ms": 11.0},
+    "spring": {"exec_g1_ms": 1400.0, "p99_g1_ms": 6.5},
+    "biojava": {"exec_g1_ms": 3100.0, "p99_g1_ms": None},
+    "pmd": {"exec_g1_ms": 1100.0, "p99_g1_ms": None},
 }
-# Razao ZGC/G1 do p99: abaixo de 1 porque o ZGC reduz a cauda. E a troca que a
-# pergunta de pesquisa descreve: paga-se tempo para ganhar latencia.
-EFEITO_P99 = {
-    ("cassandra", 1.5): 0.70, ("cassandra", 3.0): 0.75,
-    ("tomcat", 1.5): 0.65, ("tomcat", 3.0): 0.72,
+MAGNITUDE_PADRAO = {"exec_g1_ms": 2000.0, "p99_g1_ms": 10.0}
+
+# Razao ZGC/G1 por benchmark, uma entrada por nivel de heap (na ordem dos
+# niveis). Repare que ela MUDA com o heap em tres dos quatro: e isso que o
+# modelo de interacao do RQ2 tem de enxergar. O pmd e plano de proposito, para
+# o teste nao passar por acidente. O p99 fica abaixo de 1 porque o ZGC corta a
+# cauda - e a troca que a pergunta de pesquisa descreve.
+EFEITO_POR_BENCHMARK = {
+    "cassandra": {"exec": (1.03, 1.01), "p99": (0.70, 0.75)},
+    "spring": {"exec": (1.04, 1.02), "p99": (0.65, 0.72)},
+    "biojava": {"exec": (1.10, 1.06), "p99": None},
+    "pmd": {"exec": (1.08, 1.08), "p99": None},
 }
+EFEITO_PADRAO = {"exec": (1.05, 1.03), "p99": (0.80, 0.85)}
+
 EFEITO_PAUSA = 0.05   # pausa maxima do ZGC e uma fracao da do G1
 EFEITO_CPU = 1.12     # coleta concorrente custa CPU
 EFEITO_RSS = 1.15     # e memoria
+
+
+def _carregar_selecao(caminho: Path = ARQUIVO_SELECAO) -> dict:
+    if caminho.is_file():
+        try:
+            return json.loads(caminho.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            pass
+    return SELECAO_ESPELHO
+
+
+def _montar(selecao: dict):
+    heaps = tuple(float(h) for h in selecao.get("heap_multipliers", SELECAO_ESPELHO["heap_multipliers"]))
+    benchmarks, efeito_exec, efeito_p99 = {}, {}, {}
+    for item in selecao.get("benchmarks", SELECAO_ESPELHO["benchmarks"]):
+        nome = item["name"]
+        de_latencia = "latency" in str(item.get("role", ""))
+        mag = MAGNITUDES.get(nome, MAGNITUDE_PADRAO)
+        efeitos = EFEITO_POR_BENCHMARK.get(nome, EFEITO_PADRAO)
+        benchmarks[nome] = {
+            "exec_g1_ms": mag["exec_g1_ms"],
+            # So os de latencia reportam p99; nos outros a coluna fica vazia, e
+            # isso e dado, nao erro (contrato, secao 3).
+            "p99_g1_ms": mag["p99_g1_ms"] if de_latencia else None,
+            # min_heap_mb ainda e null no benchmarks.json (nada foi medido no
+            # alvo); o sintetico usa a referencia historica so para ter um numero.
+            "heap_min_mb": int(item.get("min_heap_mb") or item.get("reference_min_heap_mb") or 256),
+            "tipo": "latencia" if de_latencia else "vazao",
+        }
+        for i, heap in enumerate(heaps):
+            efeito_exec[(nome, heap)] = efeitos["exec"][min(i, len(efeitos["exec"]) - 1)]
+            if de_latencia and efeitos.get("p99"):
+                efeito_p99[(nome, heap)] = efeitos["p99"][min(i, len(efeitos["p99"]) - 1)]
+    cpus = int(selecao.get("container", {}).get("cpus", 4))
+    iteracoes = int(selecao.get("suite", {}).get("iterations", 5))
+    return benchmarks, heaps, efeito_exec, efeito_p99, cpus, iteracoes
+
+
+SELECAO = _carregar_selecao()
+BENCHMARKS, HEAPS, EFEITO_EXEC, EFEITO_P99, CPUS, ITERACOES = _montar(SELECAO)
 
 CV = {
     "exec_ms": 0.04,
@@ -72,8 +130,6 @@ TAXA_FALHA = 0.01          # OOM ocasional do ZGC no heap menor
 JDK = "openjdk 25.0.1 2025-10-21 LTS"
 IMAGEM = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 HOST = "sintetico"
-CPUS = 4
-ITERACOES = 10
 
 
 def _lognormal(rng: np.random.Generator, media: float, cv: float, tamanho=None) -> np.ndarray | float:
